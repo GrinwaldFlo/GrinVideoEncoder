@@ -263,9 +263,14 @@ public class VideoReencodeService(IAppSettings settings, LogMain log, LogFfmpeg 
 	}
 
 	/// <summary>
-	/// Name of the re-encoded video, which is always an mp4.
+	/// Name of the re-encoded video, which is always an mp4. A file that already has an mp4 extension, in any case
+	/// (a.MP4), keeps its name: renaming it to a.mp4 on a case-insensitive file system (SMB/CIFS share) would find
+	/// the original itself as an existing file.
 	/// </summary>
-	internal static string GetEncodedFilename(string filename) => Path.ChangeExtension(filename, MP4_EXT);
+	internal static string GetEncodedFilename(string filename) =>
+		string.Equals(Path.GetExtension(filename), MP4_EXT, StringComparison.OrdinalIgnoreCase)
+			? filename
+			: Path.ChangeExtension(filename, MP4_EXT);
 
 	/// <summary>
 	/// True if writing the re-encoded video to <paramref name="newPath"/> would replace another file than the original,

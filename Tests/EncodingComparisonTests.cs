@@ -192,4 +192,16 @@ public class EncodingComparisonTests : IDisposable
 		Assert.Equal("a.mp4", VideoReencodeService.GetEncodedFilename("a.MKV"));
 		Assert.Equal("a.b.mp4", VideoReencodeService.GetEncodedFilename("a.b.avi"));
 	}
+
+	/// <summary>
+	/// a.MP4 must not become a.mp4: on a case-insensitive share, a.mp4 is the original itself and was reported as another file.
+	/// </summary>
+	[Theory]
+	[InlineData("a.MP4")]
+	[InlineData("a.Mp4")]
+	[InlineData("a.mp4")]
+	public void GetEncodedFilename_KeepsAnMp4NameUnchanged(string filename)
+	{
+		Assert.Equal(filename, VideoReencodeService.GetEncodedFilename(filename));
+	}
 }
