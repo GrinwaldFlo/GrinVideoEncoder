@@ -43,4 +43,28 @@ public class MediaInfoExtensionsTests
 	{
 		Assert.Equal(VideoFile.BIT_DEPTH_UNKNOWN, MediaInfoExtensions.ParseBitDepth(pixelFormat));
 	}
+
+	[Theory]
+	[InlineData("subrip")]
+	[InlineData("ass")]
+	[InlineData("webvtt")]
+	[InlineData("mov_text")]
+	[InlineData("SubRip")]
+	[InlineData(" ssa ")]
+	public void IsTextSubtitleCodec_TextCodec_ReturnsTrue(string codec)
+	{
+		Assert.True(MediaInfoExtensions.IsTextSubtitleCodec(codec));
+	}
+
+	[Theory]
+	[InlineData("hdmv_pgs_subtitle")]
+	[InlineData("dvd_subtitle")]
+	[InlineData("dvb_subtitle")]
+	[InlineData("xsub")]
+	[InlineData("")]
+	[InlineData(null)]
+	public void IsTextSubtitleCodec_ImageOrUnknownCodec_ReturnsFalse(string? codec)
+	{
+		Assert.False(MediaInfoExtensions.IsTextSubtitleCodec(codec));
+	}
 }

@@ -99,6 +99,20 @@ public class VideoEncoderTests : IDisposable
 	}
 
 	[Fact]
+	public void OnNewDataReceived_ManyLines_KeepsOnlyTheLastNonEmptyOnes()
+	{
+		using var cts = new CancellationTokenSource();
+
+		for (int i = 0; i < VideoEncoder.LAST_LINES_KEPT + 3; i++)
+			_encoder.OnNewDataReceived(GpuVendor.Vaapi, TimeSpan.FromSeconds(60), $"line {i}", cts);
+		_encoder.OnNewDataReceived(GpuVendor.Vaapi, TimeSpan.FromSeconds(60), "   ", cts);
+		_encoder.OnNewDataReceived(GpuVendor.Vaapi, TimeSpan.FromSeconds(60), null, cts);
+
+		var expected = Enumerable.Range(3, VideoEncoder.LAST_LINES_KEPT).Select(i => $"line {i}");
+		Assert.Equal(expected, _encoder.LastLines);
+	}
+
+	[Fact]
 	public async Task EncodeVideoAsync_UnreadableInput_FailsWithoutThrowing()
 	{
 		Directory.CreateDirectory(_tempDir);

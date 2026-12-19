@@ -227,26 +227,25 @@ public class VideoProcessorServiceTests
 	}
 
 	[Fact]
-	public void DescribeFailure_ThrownException_KeepsTheMessage()
+	public void DescribeFailure_NonZeroExit_GivesCodeAndLastLines()
 	{
-		// A thrown exception has a TargetSite, which made the former JSON serialization throw and hide the message
-		Exception thrown;
-		try
-		{
-			throw new InvalidOperationException("Conversion failed: [hevc_vaapi] No usable encoding profile found.");
-		}
-		catch (Exception ex)
-		{
-			thrown = ex;
-		}
+		string[] lines = ["Subtitle encoding currently only possible from text to text or bitmap to bitmap", "Error opening output files: Invalid argument"];
 
-		Assert.Equal("Conversion failed: [hevc_vaapi] No usable encoding profile found.", VideoEncoder.DescribeFailure(thrown, string.Empty));
+		Assert.Equal(
+			"FFmpeg exited with code 234: Subtitle encoding currently only possible from text to text or bitmap to bitmap | Error opening output files: Invalid argument",
+			VideoEncoder.DescribeFailure(234, lines, string.Empty, string.Empty));
+	}
+
+	[Fact]
+	public void DescribeFailure_StartError_GivesIt()
+	{
+		Assert.Equal("FFmpeg could not start: No such file or directory", VideoEncoder.DescribeFailure(-1, [], "No such file or directory", string.Empty));
 	}
 
 	[Fact]
 	public void DescribeFailure_WithFailReason_AppendsIt()
 	{
-		Assert.Equal("boom - too many errors", VideoEncoder.DescribeFailure(new Exception("boom"), "too many errors"));
+		Assert.Equal("FFmpeg exited with code 1: boom - too many errors", VideoEncoder.DescribeFailure(1, ["boom"], string.Empty, "too many errors"));
 	}
 
 	[Fact]

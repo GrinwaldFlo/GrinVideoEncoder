@@ -1,7 +1,6 @@
 using GrinVideoEncoder.Components.Pages;
 using GrinVideoEncoder.Models;
 using Serilog.Sinks.SystemConsole.Themes;
-using System.Diagnostics;
 using Xabe.FFmpeg;
 using static GrinVideoEncoder.Utils.GpuDetector;
 
@@ -9,8 +8,14 @@ namespace GrinVideoEncoder.Utils;
 
 public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubject<double?> encodingPercent, CancellationToken appCt)
 {
+	/// <summary>
+	/// Number of FFmpeg's last output lines kept to explain a failure: FFmpeg writes the reason at the end.
+	/// </summary>
+	internal const int LAST_LINES_KEPT = 5;
+
 	private int _errorCounter = 0;
 	private string _failReason = string.Empty;
+	private readonly Queue<string> _lastLines = new();
 
 	public enum ResultReason
 	{
@@ -60,8 +65,7 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 	}
 
 	/// <summary>
-	/// Xabe can report success when FFmpeg fails right after starting, because it does not wait for all
-	/// of FFmpeg's output before checking for errors. So a successful result must have produced a file.
+	/// A successful FFmpeg run must also have produced a file, as a last check before the output is validated.
 	/// </summary>
 	internal static bool HasOutputFile(string outputPath)
 	{
@@ -70,11 +74,21 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 	}
 
 	/// <summary>
-	/// Error message of a failed conversion. Never serialize the exception: System.Text.Json throws on its TargetSite,
-	/// which hides the FFmpeg error that Xabe puts in the message.
+	/// Error message of a failed FFmpeg run: its exit code and last output lines, where FFmpeg writes the reason.
 	/// </summary>
-	internal static string DescribeFailure(Exception ex, string failReason) =>
-		string.IsNullOrEmpty(failReason) ? ex.Message : $"{ex.Message} - {failReason}";
+	/// <param name="startError">Why FFmpeg could not start, empty if it ran.</param>
+	internal static string DescribeFailure(int exitCode, IEnumerable<string> lastLines, string startError, string failReason)
+	{
+		string message = string.IsNullOrEmpty(startError)
+			? $"FFmpeg exited with code {exitCode}: {string.Join(" | ", lastLines)}"
+			: $"FFmpeg could not start: {startError}";
+		return string.IsNullOrEmpty(failReason) ? message : $"{message} - {failReason}";
+	}
+
+	/// <summary>
+	/// Last non-empty FFmpeg output lines received, oldest first.
+	/// </summary>
+	internal IReadOnlyCollection<string> LastLines => _lastLines;
 
 	/// <summary>
 	/// Output parameters for hevc_vaapi. Never add "-tag:v hvc1" here: the muxer then drops the parameter sets
@@ -147,6 +161,7 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 			encodingPercent.OnNext(curTimespan.Value.TotalSeconds / totalTime.TotalSeconds * 100);
 		}
 		log.Information("FFmpeg [{GpuType} GPU]: {Data}", gpuType, data);
+		KeepLastLine(data);
 
 		if (data != null
 			&& ((data.Contains("STSC entry", StringComparison.OrdinalIgnoreCase) && data.Contains("is invalid", StringComparison.OrdinalIgnoreCase))
@@ -162,6 +177,18 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 				log.Error("FFmpeg conversion error detected: {Data}", data);
 				videoCts.Cancel();
 			}
+		}
+	}
+
+	private void KeepLastLine(string? data)
+	{
+		if (string.IsNullOrWhiteSpace(data))
+			return;
+
+		_lastLines.Enqueue(data.Trim());
+		while (_lastLines.Count > LAST_LINES_KEPT)
+		{
+			_lastLines.Dequeue();
 		}
 	}
 
@@ -235,10 +262,19 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 			conversion.AddStream(audioStream);
 		}
 
-		// Process Subtitles
-		if (subtitleStreams != null && subtitleStreams.Any())
+		// Process Subtitles: MP4 only holds text subtitles, so image subtitles are dropped
+		// Enumerated once: Xabe can create new stream objects on each enumeration
+		var subtitlesByText = (subtitleStreams ?? []).ToLookup(s => MediaInfoExtensions.IsTextSubtitleCodec(s.Codec));
+		var textSubtitles = subtitlesByText[true].ToList();
+		var imageSubtitles = subtitlesByText[false].ToList();
+		if (imageSubtitles.Count > 0)
 		{
-			foreach (var subStream in subtitleStreams)
+			log.Warning("{Count} image subtitle track(s) dropped, MP4 cannot hold them: {Codecs}",
+				imageSubtitles.Count, string.Join(", ", imageSubtitles.Select(s => s.Codec).Distinct()));
+		}
+		if (textSubtitles.Count > 0)
+		{
+			foreach (var subStream in textSubtitles)
 			{
 				conversion.AddStream(subStream);
 			}
@@ -254,21 +290,17 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 
 		_errorCounter = 0;
 		_failReason = string.Empty;
-		void handler(object sender, DataReceivedEventArgs args)
-		{
-			OnNewDataReceived(gpuType, mediaInfo.Duration, args.Data, videoCts);
-		}
+		_lastLines.Clear();
 
-		conversion.OnDataReceived += handler;
+		// FFmpeg runs here and not through conversion.Start: Xabe stops reading FFmpeg's output when the process exits,
+		// so the last lines, which give the reason of a failure, are lost.
+		string arguments = conversion.Build();
+		log.Information("FFmpeg [{GpuType} GPU] arguments: {Arguments}", gpuType, arguments);
+		CommandResult result;
 		try
 		{
-			await conversion.Start(combinedToken);
-		}
-		catch (TaskCanceledException)
-		{
-			return string.IsNullOrEmpty(_failReason)
-				? new EncodingResult(false, "Task canceled", ResultReason.Canceled)
-				: new EncodingResult(false, _failReason, ResultReason.Exception);
+			result = await ProcessRunner.RunStreamingAsync(GlobUtils.GetFfmpegExecutablePath(), arguments,
+				line => OnNewDataReceived(gpuType, mediaInfo.Duration, line, videoCts), combinedToken);
 		}
 		catch (OperationCanceledException)
 		{
@@ -276,14 +308,12 @@ public partial class VideoEncoder(int qualityLevel, LogFfmpeg log, BehaviorSubje
 				? new EncodingResult(false, "Task canceled", ResultReason.Canceled)
 				: new EncodingResult(false, _failReason, ResultReason.Exception);
 		}
-		catch (Exception ex)
+
+		if (result.ExitCode != 0)
 		{
-			log.Error(ex, "FFmpeg ({GpuType}) conversion failed", gpuType);
-			return new EncodingResult(false, DescribeFailure(ex, _failReason), ResultReason.Exception);
-		}
-		finally
-		{
-			conversion.OnDataReceived -= handler;
+			string message = DescribeFailure(result.ExitCode, _lastLines, result.StandardError, _failReason);
+			log.Error("FFmpeg ({GpuType}) conversion failed: {Message}", gpuType, message);
+			return new EncodingResult(false, message, ResultReason.FfmpegFail);
 		}
 
 		return HasOutputFile(outputPath)

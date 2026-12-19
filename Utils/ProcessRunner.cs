@@ -41,6 +41,58 @@ public static class ProcessRunner
 		return RunAsync(startInfo, timeout);
 	}
 
+	/// <summary>
+	/// Runs a long command and passes each line of its standard error to <paramref name="onErrorLine"/>, without keeping
+	/// the output. Standard error is read to its end before returning, so the last lines a failing command writes are not lost.
+	/// Standard output is read and discarded. A carriage return also ends a line, as in FFmpeg's progress lines.
+	/// </summary>
+	/// <returns>The exit code, or -1 with the reason in <see cref="CommandResult.StandardError"/> if the command could not start.</returns>
+	/// <exception cref="OperationCanceledException">The token was cancelled; the command and its children are killed.</exception>
+	public static async Task<CommandResult> RunStreamingAsync(string fileName, string arguments, Action<string> onErrorLine, CancellationToken cancellationToken)
+	{
+		var startInfo = CreateStartInfo(fileName);
+		startInfo.Arguments = arguments;
+		using var process = new Process { StartInfo = startInfo };
+		try
+		{
+			process.Start();
+		}
+		catch (Win32Exception ex)
+		{
+			return new CommandResult(-1, string.Empty, ex.Message);
+		}
+
+		try
+		{
+			var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
+			string? line;
+			while ((line = await process.StandardError.ReadLineAsync(cancellationToken)) != null)
+			{
+				onErrorLine(line);
+			}
+			await output;
+			await process.WaitForExitAsync(cancellationToken);
+			return new CommandResult(process.ExitCode, string.Empty);
+		}
+		catch (OperationCanceledException)
+		{
+			KillIfRunning(process);
+			throw;
+		}
+	}
+
+	private static void KillIfRunning(Process process)
+	{
+		try
+		{
+			process.Kill(entireProcessTree: true);
+		}
+		catch (InvalidOperationException)
+		{
+			// Already exited
+		}
+	}
+
 	private static ProcessStartInfo CreateStartInfo(string fileName) => new(fileName)
 	{
 		UseShellExecute = false,
@@ -63,7 +115,7 @@ public static class ProcessRunner
 		}
 		catch (OperationCanceledException)
 		{
-			process.Kill(entireProcessTree: true);
+			KillIfRunning(process);
 			return new CommandResult(-1, string.Empty, $"{startInfo.FileName} did not answer within {timeout?.TotalSeconds:F0} seconds.");
 		}
 		catch (Win32Exception ex)

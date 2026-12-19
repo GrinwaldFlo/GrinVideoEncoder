@@ -60,7 +60,8 @@ Computed paths are `[JsonIgnore]`, and `InitializePaths` must be called after `C
 ## Conventions and gotchas
 
 - **Never add `-tag:v hvc1` to the `hevc_vaapi` parameters.** Every frame then decodes as garbage while FFmpeg reports success and duration, resolution and FPS stay correct, so validation passes (see `VideoEncoder.GetVaapiOutputParameters`).
-- Xabe can report success when FFmpeg failed, so do not treat `conversion.Start` returning as proof of a good encode.
+- Do not run encodes with Xabe's `conversion.Start`: it stops reading FFmpeg's output when the process exits, so it can report success when FFmpeg failed and loses the last lines that give the reason. `VideoEncoder` uses Xabe only to build the arguments (`conversion.Build()`) and runs FFmpeg with `ProcessRunner.RunStreamingAsync`.
+- MP4 holds only text subtitles: image subtitles (PGS, DVD, DVB) are dropped, see `MediaInfoExtensions.IsTextSubtitleCodec`.
 - Tracked `.cs` files use LF even though `.editorconfig` says `end_of_line = crlf`; keep LF so diffs stay clean. Indent with tabs.
 - Blazor components split markup and logic into `X.razor` and `X.razor.cs`.
 - The main `.csproj` excludes `Tests/**`, and tests reach `internal` members through `InternalsVisibleTo`.

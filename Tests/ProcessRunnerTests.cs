@@ -63,6 +63,55 @@ public class ProcessRunnerTests
 	}
 
 	[Fact]
+	public async Task RunStreamingAsync_FailingCommand_GivesEveryLineUpToTheLast()
+	{
+		if (!OperatingSystem.IsLinux())
+			return;
+
+		// The last line is written just before exiting, as FFmpeg does with the reason of a failure
+		List<string> lines = [];
+		var result = await ProcessRunner.RunStreamingAsync(SHELL, "-c \"printf 'progress 1\\rprogress 2\\nheader\\n' >&2; printf out; echo 'the real error' >&2; exit 234\"",
+			lines.Add, CancellationToken.None);
+
+		Assert.Equal(234, result.ExitCode);
+		Assert.Equal(["progress 1", "progress 2", "header", "the real error"], lines);
+	}
+
+	[Fact]
+	public async Task RunStreamingAsync_LargeStandardOutput_DoesNotBlock()
+	{
+		if (!OperatingSystem.IsLinux())
+			return;
+
+		using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+		var result = await ProcessRunner.RunStreamingAsync(SHELL, "-c \"head -c 300000 /dev/zero; echo done >&2\"", _ => { }, cts.Token);
+
+		Assert.Equal(0, result.ExitCode);
+	}
+
+	[Fact]
+	public async Task RunStreamingAsync_Cancelled_KillsAndThrows()
+	{
+		if (!OperatingSystem.IsLinux())
+			return;
+
+		using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+		var watch = System.Diagnostics.Stopwatch.StartNew();
+
+		await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ProcessRunner.RunStreamingAsync(SHELL, "-c \"sleep 30\"", _ => { }, cts.Token));
+		Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10));
+	}
+
+	[Fact]
+	public async Task RunStreamingAsync_MissingExecutable_ReturnsError()
+	{
+		var result = await ProcessRunner.RunStreamingAsync("grin-command-that-does-not-exist", "--version", _ => { }, CancellationToken.None);
+
+		Assert.Equal(-1, result.ExitCode);
+		Assert.False(string.IsNullOrEmpty(result.StandardError));
+	}
+
+	[Fact]
 	public async Task RunAsync_MissingExecutable_ReturnsError()
 	{
 		var result = await ProcessRunner.RunAsync("grin-command-that-does-not-exist", ["--version"]);

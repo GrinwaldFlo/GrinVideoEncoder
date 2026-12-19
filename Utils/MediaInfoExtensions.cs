@@ -9,6 +9,22 @@ public static partial class MediaInfoExtensions
 	private static readonly int[] _componentDepths = [9, 10, 12, 14, 16];
 
 	/// <summary>
+	/// Text subtitle codecs FFmpeg can convert to mov_text, the only subtitle format MP4 holds.
+	/// Image subtitles (hdmv_pgs_subtitle, dvd_subtitle, dvb_subtitle...) cannot: FFmpeg refuses to start.
+	/// </summary>
+	private static readonly HashSet<string> _textSubtitleCodecs = new(StringComparer.OrdinalIgnoreCase)
+	{
+		"mov_text", "subrip", "srt", "ass", "ssa", "webvtt", "text", "microdvd", "subviewer", "subviewer1",
+		"sami", "realtext", "mpl2", "pjs", "jacosub", "vplayer", "stl", "eia_608",
+	};
+
+	/// <summary>
+	/// True if the subtitle codec is text, so it can be converted to mov_text for an MP4.
+	/// </summary>
+	internal static bool IsTextSubtitleCodec(string? codec) =>
+		codec is not null && _textSubtitleCodecs.Contains(codec.Trim());
+
+	/// <summary>
 	/// Determines whether the video is healthy: has a positive duration,
 	/// at least one video stream with width, height, and framerate all above 0.
 	/// </summary>
